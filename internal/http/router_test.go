@@ -7,11 +7,12 @@ import (
 	"strings"
 	"testing"
 
+	"vibe-shop/internal/cart"
 	"vibe-shop/internal/product"
 )
 
 // fakeProductRepository is an in-memory stand-in so the router test doesn't
-// need a real database — only /health's behavior is under test here.
+// need a real database — only routing behavior is under test here.
 type fakeProductRepository struct{}
 
 func (fakeProductRepository) List(ctx context.Context) ([]product.Product, error) {
@@ -34,9 +35,35 @@ func (fakeProductRepository) Delete(ctx context.Context, id uint) error {
 	return product.ErrNotFound
 }
 
+// fakeCartRepository is an in-memory stand-in so the router test stays
+// database-free; it returns not-found so routed requests get a deterministic status.
+type fakeCartRepository struct{}
+
+func (fakeCartRepository) Create(ctx context.Context) (cart.View, error) {
+	return cart.View{}, nil
+}
+
+func (fakeCartRepository) Get(ctx context.Context, cartID string) (cart.View, error) {
+	return cart.View{}, cart.ErrCartNotFound
+}
+
+func (fakeCartRepository) AddItem(ctx context.Context, cartID string, in cart.AddItemInput) (cart.View, error) {
+	return cart.View{}, cart.ErrCartNotFound
+}
+
+func (fakeCartRepository) RemoveItem(ctx context.Context, cartID string, productID uint) error {
+	return cart.ErrItemNotFound
+}
+
+// newTestRouter wires the router with database-free fake repositories.
+func newTestRouter() http.Handler {
+	products := product.NewHandler(fakeProductRepository{})
+	carts := cart.NewHandler(fakeCartRepository{})
+	return NewRouter(products, carts)
+}
+
 func TestNewRouter_Health(t *testing.T) {
-	handler := product.NewHandler(fakeProductRepository{})
-	srv := httptest.NewServer(NewRouter(handler))
+	srv := httptest.NewServer(newTestRouter())
 	defer srv.Close()
 
 	res, err := http.Get(srv.URL + "/health")
@@ -60,8 +87,7 @@ func TestNewRouter_Health(t *testing.T) {
 // request reaches the product handler (status comes from handler logic, not a
 // mux-level 404/405). The fake repository keeps the test database-free.
 func TestNewRouter_ProductWriteRoutes(t *testing.T) {
-	handler := product.NewHandler(fakeProductRepository{})
-	srv := httptest.NewServer(NewRouter(handler))
+	srv := httptest.NewServer(newTestRouter())
 	defer srv.Close()
 
 	client := srv.Client()
@@ -78,6 +104,46 @@ func TestNewRouter_ProductWriteRoutes(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.method, func(t *testing.T) {
+			req, err := http.NewRequest(c.method, srv.URL+c.path, strings.NewReader(c.body))
+			if err != nil {
+				t.Fatalf("build request: %v", err)
+			}
+			res, err := client.Do(req)
+			if err != nil {
+				t.Fatalf("%s %s: %v", c.method, c.path, err)
+			}
+			res.Body.Close()
+			if res.StatusCode != c.wantStatus {
+				t.Errorf("status = %d, want %d", res.StatusCode, c.wantStatus)
+			}
+		})
+	}
+}
+
+// TestNewRouter_CartRoutes proves the cart routes are wired: each request
+// reaches the cart handler (status comes from handler/repo logic, not a
+// mux-level 404/405). A valid UUID is used so requests pass id validation and
+// reach the fake repository.
+func TestNewRouter_CartRoutes(t *testing.T) {
+	srv := httptest.NewServer(newTestRouter())
+	defer srv.Close()
+
+	client := srv.Client()
+
+	const id = "11111111-1111-1111-1111-111111111111"
+	cases := []struct {
+		method, path, body string
+		wantStatus         int
+	}{
+		// Fake Create returns no error → 201 proves POST /api/cart is routed.
+		{http.MethodPost, "/api/cart", "", http.StatusCreated},
+		// Fake repo returns not-found → 404 proves the {id} routes are wired.
+		{http.MethodGet, "/api/cart/" + id, "", http.StatusNotFound},
+		{http.MethodPost, "/api/cart/" + id + "/items", `{"product_id":1,"quantity":1}`, http.StatusNotFound},
+		{http.MethodDelete, "/api/cart/" + id + "/items/1", "", http.StatusNotFound},
+	}
+	for _, c := range cases {
+		t.Run(c.method+" "+c.path, func(t *testing.T) {
 			req, err := http.NewRequest(c.method, srv.URL+c.path, strings.NewReader(c.body))
 			if err != nil {
 				t.Fatalf("build request: %v", err)

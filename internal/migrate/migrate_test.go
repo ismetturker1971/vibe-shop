@@ -2,6 +2,7 @@ package migrate_test
 
 import (
 	"context"
+	"io/fs"
 	"testing"
 
 	"github.com/testcontainers/testcontainers-go"
@@ -58,12 +59,19 @@ func TestRun_AppliesSchemaAndIsIdempotent(t *testing.T) {
 		t.Fatal("products table was not created")
 	}
 
+	// Every embedded migration should be recorded exactly once.
+	files, err := fs.Glob(migrations.FS, "*.sql")
+	if err != nil {
+		t.Fatalf("glob migrations: %v", err)
+	}
+	want := int64(len(files))
+
 	var count int64
 	if err := gormDB.Raw("SELECT count(*) FROM schema_migrations").Scan(&count).Error; err != nil {
 		t.Fatalf("count schema_migrations: %v", err)
 	}
-	if count != 1 {
-		t.Fatalf("schema_migrations count = %d, want 1", count)
+	if count != want {
+		t.Fatalf("schema_migrations count = %d, want %d", count, want)
 	}
 
 	// Second run must be a no-op: no error, no duplicate tracking rows.
@@ -73,7 +81,7 @@ func TestRun_AppliesSchemaAndIsIdempotent(t *testing.T) {
 	if err := gormDB.Raw("SELECT count(*) FROM schema_migrations").Scan(&count).Error; err != nil {
 		t.Fatalf("recount schema_migrations: %v", err)
 	}
-	if count != 1 {
-		t.Fatalf("after second run count = %d, want 1", count)
+	if count != want {
+		t.Fatalf("after second run count = %d, want %d", count, want)
 	}
 }

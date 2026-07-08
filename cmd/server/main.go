@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 
+	"vibe-shop/internal/cart"
 	"vibe-shop/internal/db"
 	apphttp "vibe-shop/internal/http"
 	"vibe-shop/internal/migrate"
@@ -31,9 +32,10 @@ func main() {
 	}
 
 	products := product.NewHandler(product.NewRepository(gormDB))
+	carts := cart.NewHandler(cart.NewRepository(gormDB))
 
 	log.Printf("vibe-shop listening on %s", addr)
-	if err := http.ListenAndServe(addr, apphttp.NewRouter(products)); err != nil {
+	if err := http.ListenAndServe(addr, apphttp.NewRouter(products, carts)); err != nil {
 		log.Fatalf("server error: %v", err)
 	}
 }

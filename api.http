@@ -65,3 +65,53 @@ DELETE {{baseUrl}}/api/products/3
 
 ### Olmayan ürünü sil → 404 {"error":"product not found"}
 DELETE {{baseUrl}}/api/products/9999
+
+# --- Sepet (Cart) — bkz. SPEC.md §9 --------------------------------------------
+# Aşağıdaki istekler zincirlidir: önce sepet oluştur, dönen id sonraki
+# isteklerde {{createCart.response.body.id}} ile kullanılır.
+
+### Boş sepet oluştur → 201 {id, items:[], total:"0.00"}
+# @name createCart
+POST {{baseUrl}}/api/cart
+
+### Sepete ürün ekle → 200, güncellenmiş sepet
+POST {{baseUrl}}/api/cart/{{createCart.response.body.id}}/items
+Content-Type: application/json
+
+{"product_id": 1, "quantity": 2}
+
+### Aynı ürünü tekrar ekle → 200, miktar artar (yeni satır açılmaz)
+POST {{baseUrl}}/api/cart/{{createCart.response.body.id}}/items
+Content-Type: application/json
+
+{"product_id": 1, "quantity": 1}
+
+### Farklı ürün ekle → 200
+POST {{baseUrl}}/api/cart/{{createCart.response.body.id}}/items
+Content-Type: application/json
+
+{"product_id": 2, "quantity": 3}
+
+### Sepeti görüntüle → 200, kalemler + hesaplanmış total
+GET {{baseUrl}}/api/cart/{{createCart.response.body.id}}
+
+### Olmayan ürün ekle → 404 {"error":"product not found"}
+POST {{baseUrl}}/api/cart/{{createCart.response.body.id}}/items
+Content-Type: application/json
+
+{"product_id": 99999, "quantity": 1}
+
+### Geçersiz quantity → 400 {"error":"quantity must be greater than zero"}
+POST {{baseUrl}}/api/cart/{{createCart.response.body.id}}/items
+Content-Type: application/json
+
+{"product_id": 1, "quantity": 0}
+
+### Sepetten ürün çıkar → 204, boş gövde
+DELETE {{baseUrl}}/api/cart/{{createCart.response.body.id}}/items/1
+
+### Geçersiz sepet id → 400 {"error":"invalid cart id"}
+GET {{baseUrl}}/api/cart/not-a-uuid
+
+### Olmayan sepet → 404 {"error":"cart not found"}
+GET {{baseUrl}}/api/cart/11111111-1111-1111-1111-111111111111

@@ -16,8 +16,8 @@
 ### Yol haritası
 1. **İskelet + /health** ✅ tamamlandı
 2. **Ürün okuma API'si** (`GET /api/products`, `GET /api/products/:id`) ✅ tamamlandı, bkz. §7
-3. **Ürün yazma API'si** (`POST`, `PUT`, `DELETE /api/products`) ← *şu anki dilim, bkz. §8*
-4. Sepet (`POST /cart`, ...)
+3. **Ürün yazma API'si** (`POST`, `PUT`, `DELETE /api/products`) ✅ tamamlandı, bkz. §8
+4. **Sepet** (`POST /api/cart`, sepete ürün ekle/çıkar, sepeti görüntüle) ← *şu anki dilim, bkz. §9*
 5. Sipariş (`POST /orders`, ...)
 
 ## 2. Komutlar (Commands)
@@ -322,3 +322,107 @@ internal/http/
 - Kimlik doğrulama/yetkilendirme ekleme (ileriki dilim; uçlar şimdilik korumasız ve bu bilinçli).
 - Toplu (bulk) ekleme/silme uçları ekleme.
 - Read API'nin mevcut davranışını (`GET` uçları, hata formatı, model alanları) değiştirme.
+
+---
+
+## 9. Dilim 4 — Sepet (Cart)
+
+### 9.1 Amaç
+
+Kullanıcı ürünleri bir **sepete** ekleyebilir, sepetini görüntüleyebilir ve sepetten ürün
+çıkarabilir. Kimlik doğrulama henüz yok; sepet **sunucu tarafından üretilen bir id** (UUID) ile
+tanımlanır ve istemci sonraki isteklerde bu id'yi taşır. Uçlar Dilim 2/3 ile **aynı tarzda**
+çalışır: aynı `Handler`/`Repository` deseni, aynı `writeJSON`/`writeError` yardımcıları, aynı
+`{"error":"..."}` hata gövdesi, aynı GORM + Postgres altyapısı, aynı `http.ServeMux` desen rotaları.
+
+| Metot & Yol | Başarı | Gövde (istek → yanıt) |
+|---|---|---|
+| `POST /api/cart` | `201` | — → boş sepet (`{id, items:[], total:"0.00"}`) |
+| `GET /api/cart/{id}` | `200` | — → sepet (kalemler + hesaplanmış toplam) |
+| `POST /api/cart/{id}/items` | `200` | `{product_id, quantity}` → güncellenmiş sepet |
+| `DELETE /api/cart/{id}/items/{productId}` | `204` | — → boş gövde |
+
+**Fiyat davranışı — canlı fiyat:** `cart_items` yalnızca `product_id` + `quantity` tutar. Sepet
+okunurken her kalemin fiyatı `products` tablosundaki **güncel** fiyattan alınır; `subtotal =
+price × quantity`, `total = Σ subtotal`. Tüm para alanları `numeric(10,2)` ve JSON'da iki
+ondalıklı (para için exact decimal; Dilim 3'teki `Money` tipiyle aynı).
+
+**Aynı ürünü tekrar ekleme:** Var olan bir ürün tekrar eklenirse yeni satır açılmaz; o kalemin
+`quantity` değeri artırılır (`(cart_id, product_id)` benzersizdir; `INSERT ... ON CONFLICT`).
+
+**Doğrulama:**
+- `POST /api/cart/{id}/items`: `product_id` zorunlu ve `> 0`; `quantity` zorunlu, `> 0` ve makul
+  bir üst sınırın altında (örn. ≤ 1000). Geçersiz JSON/alan → `400` + açıklayıcı `{"error":"..."}`.
+- `{id}` geçerli bir UUID değilse → `400` (`invalid cart id`). `{productId}` sayısal değilse → `400`.
+- Var olmayan sepet → `404` (`cart not found`). Sepete eklenen ürün yoksa → `404` (`product not found`).
+- `DELETE`: sepette olmayan kalem/sepet → `404`.
+
+**Başarı ölçütü:** Local Postgres ayaktayken sunucu açılışta `0002` migration'ı otomatik uygular;
+`POST /api/cart` bir id döner; `POST .../items` ile eklenen ürün `GET /api/cart/{id}`'de doğru
+`subtotal`/`total` ile görünür; aynı ürünü tekrar ekleyince miktar artar; `DELETE` sonrası kalem
+kaybolur; `go test ./...` (Docker + testcontainers) yeşil.
+
+### 9.2 Komutlar (ek)
+
+| Komut | Amaç |
+|-------|------|
+| `curl -s -X POST localhost:8080/api/cart` | Boş sepet oluşturur → `201`, `{id}` döner |
+| `curl -s -X POST localhost:8080/api/cart/{id}/items -d '{"product_id":1,"quantity":2}'` | Sepete ürün ekler → `200` |
+| `curl -s localhost:8080/api/cart/{id}` | Sepeti görüntüler → `200` |
+| `curl -s -X DELETE localhost:8080/api/cart/{id}/items/1 -i` | Sepetten ürünü çıkarır → `204` |
+
+### 9.3 Proje Yapısı (ek)
+
+```
+migrations/
+  0002_create_carts.sql   # carts (UUID PK) + cart_items (cart_id FK, product_id FK, quantity)
+internal/
+  cart/
+    model.go              # cart/cart_item GORM struct'ları + istek DTO'su + sepet görünümü (view)
+    repository.go         # Repository: Create/Get/AddItem/RemoveItem (GORM impl.)
+    handler.go            # POST /api/cart, GET/POST/DELETE /api/cart/{id}[/items[/{productId}]]
+    handler_test.go       # testcontainers tabanlı integration testleri
+  http/
+    router.go             # sepet rotaları eklenir
+```
+
+### 9.4 Kod Stili (ek/değişiklik)
+
+- Yeni paket `internal/cart`; GORM kullanımı artık `internal/db`, `internal/product`,
+  `internal/migrate` ve `internal/cart` ile sınırlıdır. `internal/health` ve `internal/http`
+  stdlib-only kalır.
+- Para alanları Dilim 3'teki `product.Money` tipiyle temsil edilir (float yok); `subtotal`/`total`
+  decimal aritmetiğiyle hesaplanır.
+- Sepet id'si sunucuda üretilir (DB `gen_random_uuid()` / eşdeğeri); istemciden gelen sepet/kalem
+  id'si yazma işleminde asla güvenilmez, yalnızca path'ten okunur.
+- Handler'lar `writeJSON`/`writeError` yardımcılarını ve `http.ServeMux` desenlerini kullanır.
+
+### 9.5 Test Stratejisi (ek)
+
+- Mevcut testcontainers düzeni; mock repository ile "yeşil" gösterme yok.
+- `internal/cart/handler_test.go` senaryoları:
+  - `POST /api/cart` → `201`, boş sepet + `total:"0.00"`.
+  - `POST .../items` geçerli → `200`; kalem ve `subtotal`/`total` doğru; aynı ürünü tekrar ekleyince
+    miktar artar (yeni satır açılmaz).
+  - Var olmayan ürün eklemek → `404`; geçersiz gövde/`quantity<=0` → `400`.
+  - `GET` var olan sepet → `200`; var olmayan/geçersiz id → `404`/`400`.
+  - `DELETE .../items/{productId}` var olan → `204`, sonra `GET`'te kalem yok; olmayan → `404`.
+- **Geçiş ölçütü:** `go test ./...` (Docker mevcutken) yeşil, `go vet ./...` temiz, `gofmt -l .` boş.
+
+### 9.6 Sınırlar (ek/değişiklik)
+
+**Her zaman yap (ek):**
+- Sepet toplamlarını `products`'taki güncel fiyattan hesapla (canlı fiyat); kalemde fiyat saklama.
+- Sepet/kalem id'sini yalnızca path'ten al; istemci gövdesinden gelen id'yi yok say.
+- Hata gövdesini `{"error":"..."}` formatında dön; var olmayan sepet/ürün/kalem → `404`.
+
+**Önce sor (ek):**
+- Fiyat snapshot'ı (kaleme fiyat yazma), indirim/kupon, stok kontrolü eklemeden önce.
+- Sepeti kullanıcıya/oturuma bağlamadan (auth) veya sepet süre aşımı (expiry) eklemeden önce.
+- Kalem miktarını ayrı bir `PUT` ile güncelleme veya tüm sepeti boşaltma ucu eklemeden önce
+  (bu dilim çekirdek set: oluştur/ekle/görüntüle/çıkar).
+
+**Asla yapma (ek):**
+- Sepet fiyatını `float` ile tutma/hesaplama.
+- Sipariş/ödeme (checkout) mantığı ekleme — sonraki dilim.
+- Auth ekleme (uçlar bilinçli olarak korumasız).
